@@ -1,117 +1,160 @@
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
-import calendar, datetime, threading, queue
+import sys, calendar, datetime, traceback
 from pathlib import Path
-from engine import open_book, detect, compare
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QAbstractTableModel, QModelIndex
+from PyQt6.QtGui import QColor, QBrush
+from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,QSpinBox,QFileDialog,QMessageBox,QInputDialog,QLineEdit,QTableWidget,QTableWidgetItem,QTableView,QTabWidget,QHeaderView,QCheckBox,QProgressBar,QAbstractItemView)
+from engine import open_book,detect
+from calendar_engine import metadata,calculate,export,COLORS
 
-root=tk.Tk(); root.title('Timekeeper 2.0 | Тестовая версия'); root.geometry('1050x720'); root.minsize(750,550)
-style=ttk.Style(); style.theme_use('clam'); style.configure('TButton',padding=8); style.configure('Treeview',rowheight=28); style.configure('Title.TLabel',font=('Segoe UI',21,'bold'))
-frame=ttk.Frame(root,padding=20); frame.pack(fill='both',expand=True)
-ttk.Label(frame,text='Timekeeper 2.0',style='Title.TLabel').pack(anchor='w'); ttk.Label(frame,text='Тестовая сверка табелей ЗУП · оригиналы не изменяются').pack(anchor='w',pady=(0,14))
-base_path=tk.StringVar(); files=[]; mapping={}; jobs=queue.Queue(); busy=False
-bar=ttk.Frame(frame); bar.pack(fill='x'); year=tk.IntVar(value=datetime.date.today().year); month=tk.IntVar(value=datetime.date.today().month)
-ttk.Label(bar,text='Год').pack(side='left'); ttk.Spinbox(bar,from_=2000,to=2100,textvariable=year,width=7).pack(side='left',padx=5); ttk.Label(bar,text='Месяц').pack(side='left'); ttk.Spinbox(bar,from_=1,to=12,textvariable=month,width=4).pack(side='left',padx=5)
-passwords=[]
-def edit_passwords():
-    if busy:return
-    v=simpledialog.askstring('Пароли Excel','Введите возможные пароли через точку с запятой.\nХранятся только в памяти текущего сеанса.',show='*',parent=root)
-    if v is not None: passwords[:]=[x for x in v.split(';') if x]; pw.configure(text=f'Пароли ({len(passwords)})')
-pw=ttk.Button(bar,text='Пароли (0)',command=edit_passwords); pw.pack(side='right')
-def invalidate():
-    tree.delete(*tree.get_children()); mapping.clear()
-def pick_base():
-    if busy:return
-    p=filedialog.askopenfilename(filetypes=[('Excel','*.xlsx *.xlsm')])
-    if p: base_path.set(p); invalidate()
-def pick_files():
-    if busy:return
-    for p in filedialog.askopenfilenames(filetypes=[('Excel','*.xlsx *.xlsm')]):
-        if p not in files: files.append(p)
-    count.configure(text=f'Файлов подразделений: {len(files)}'); invalidate()
-def clear():
-    if busy:return
-    files.clear(); count.configure(text='Файлов подразделений: 0'); invalidate()
-line=ttk.Frame(frame); line.pack(fill='x',pady=10); ttk.Button(line,text='Выбрать ЗУП',command=pick_base).pack(side='left'); ttk.Entry(line,textvariable=base_path,state='readonly').pack(side='left',fill='x',expand=True,padx=8)
-line=ttk.Frame(frame); line.pack(fill='x'); ttk.Button(line,text='Добавить табели',command=pick_files).pack(side='left'); ttk.Button(line,text='Очистить',command=clear).pack(side='left',padx=6); count=ttk.Label(line,text='Файлов подразделений: 0'); count.pack(side='left',padx=8)
-ttk.Label(frame,text='1. Анализ → 2. Выберите нужные листы двойным щелчком → 3. Сверка').pack(anchor='w',pady=10)
-cols=('role','file','sheet','status','period'); tree=ttk.Treeview(frame,columns=cols,show='headings',height=12)
-for k,h,w in zip(cols,['Источник','Файл','Лист','Статус','Период'],[80,250,230,180,90]): tree.heading(k,text=h); tree.column(k,width=w)
-tree.pack(fill='both',expand=True)
-log=tk.Text(frame,height=6,wrap='word',state='disabled'); log.pack(fill='x',pady=8)
-def say(s): log.configure(state='normal'); log.insert('end',s+'\n'); log.see('end'); log.configure(state='disabled')
-def setbusy(v):
-    global busy; busy=v
-    for b in (scan,run): b.configure(state='disabled' if v else 'normal')
-def poll():
-    try:
-        while True:
-            kind,p=jobs.get_nowait()
-            if kind=='log': say(p)
-            elif kind=='row':
-                role,path,sheet,m,err=p; key=tree.insert('','end',values=(role,Path(path).name,sheet,err or 'Требует выбора','—')); mapping[key]=(role,path,sheet,m,None)
-            elif kind=='error': messagebox.showerror('Ошибка',p); setbusy(False)
-            elif kind=='done': setbusy(False); say(p)
-    except queue.Empty: pass
-    root.after(100,poll)
-def scanfn():
-    if busy:return
-    if not base_path.get() or not files: return messagebox.showwarning('Файлы','Выберите ЗУП и табели подразделений')
-    try:
-        y,m=year.get(),month.get(); calendar.monthrange(y,m)
-        if not 2000<=y<=2100: raise ValueError()
-    except Exception:return messagebox.showerror('Период','Проверьте год и месяц')
-    invalidate(); setbusy(True)
-    sources=[('ЗУП',base_path.get())]+[('Техник',x) for x in files]; pwcopy=passwords[:]
-    def work():
-        for role,path in sources:
-            try:
-                w=open_book(path,pwcopy)
+class Worker(QThread):
+    result=pyqtSignal(object); error=pyqtSignal(str); progress=pyqtSignal(str)
+    def __init__(self,fn):super().__init__();self.fn=fn
+    def run(self):
+        try:self.result.emit(self.fn(self.progress.emit))
+        except Exception as e:self.error.emit(str(e))
+
+class CalendarModel(QAbstractTableModel):
+    def __init__(self,rows,days,mode='base',cat=None):
+        super().__init__();self.rows=rows;self.days=days;self.mode=mode;self.cat=cat
+    def rowCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.rows)
+    def columnCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.days)+2
+    def headerData(self,section,orientation,role=Qt.ItemDataRole.DisplayRole):
+        if role==Qt.ItemDataRole.DisplayRole:
+            return (['Таб. №','ФИО']+[str(x) for x in self.days])[section] if orientation==Qt.Orientation.Horizontal else str(section+1)
+    def data(self,index,role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():return None
+        r=self.rows[index.row()];c=index.column()
+        if c<2:return r['id' if c==0 else 'name'] if role==Qt.ItemDataRole.DisplayRole else None
+        d=self.days[c-2];k=r['colors'].get(d)
+        if role==Qt.ItemDataRole.DisplayRole:return r[self.mode].get(d,'')
+        if role==Qt.ItemDataRole.TextAlignmentRole:return Qt.AlignmentFlag.AlignCenter
+        if role==Qt.ItemDataRole.BackgroundRole and k and (not self.cat or k=='outside' or self.cat in r['cats'].get(d,set())):return QBrush(QColor('#'+COLORS[k]))
+        if role==Qt.ItemDataRole.ForegroundRole and k=='conflict' and not self.cat:return QBrush(QColor('white'))
+        if role==Qt.ItemDataRole.ToolTipRole:return f"ЗУП: {r['base'].get(d,'') or 'пусто'} | Техник: {r['fact'].get(d,'') or 'пусто'}\n{r['notes'].get(d,'')}"
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__();self.setWindowTitle('Timekeeper 2.0 Alpha 0.2');self.resize(1080,680);self.setMinimumSize(700,430)
+        self.base='';self.files=[];self.passwords=[];self.sources=[];self.report=None;self.worker=None
+        body=QWidget();self.setCentralWidget(body);outer=QVBoxLayout(body);outer.setContentsMargins(16,12,16,12)
+        title=QLabel('Timekeeper 2.0  /  Сверка табелей');title.setObjectName('title');outer.addWidget(title)
+        self.tabs=QTabWidget();outer.addWidget(self.tabs,1)
+        setup=QWidget();self.tabs.addTab(setup,'Подготовка');lay=QVBoxLayout(setup)
+        def line():r=QHBoxLayout();lay.addLayout(r);return r
+        r=line();self.year=QSpinBox();self.year.setRange(2000,2100);self.year.setValue(datetime.date.today().year);self.month=QComboBox();self.month.addItems(['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь']);self.month.setCurrentIndex(datetime.date.today().month-1);self.period=QComboBox();self.period.addItems(['01–15','16–конец месяца','Весь месяц']);self.period.setCurrentIndex(1)
+        for label,w in [('Год',self.year),('Месяц',self.month),('Период',self.period)]:r.addWidget(QLabel(label));r.addWidget(w)
+        r.addStretch();self.pw=QPushButton('Пароли (0)');self.pw.clicked.connect(self.edit_passwords);r.addWidget(self.pw)
+        r=line();b=QPushButton('Выбрать ЗУП');b.clicked.connect(self.pick_base);r.addWidget(b);self.base_label=QLabel('Файл не выбран');r.addWidget(self.base_label,1)
+        r=line();b=QPushButton('Добавить первичку');b.clicked.connect(self.pick_files);r.addWidget(b);b=QPushButton('Очистить');b.clicked.connect(self.clear_files);r.addWidget(b);self.file_label=QLabel('Файлов: 0');r.addWidget(self.file_label,1)
+        r=line();r.addWidget(QLabel('Подразделение ЗУП'));self.dep=QComboBox();self.dep.setMinimumWidth(180);r.addWidget(self.dep,1)
+        self.table=QTableWidget(0,5);self.table.setHorizontalHeaderLabels(['Включить','Источник','Файл','Лист','Распознавание']);self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents);self.table.horizontalHeader().setStretchLastSection(True);self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);lay.addWidget(self.table,1)
+        hint=QLabel('Отметьте нужные листы. Период применяется ко всем выбранным листам; проверьте месяц по оригиналу.');hint.setWordWrap(True);lay.addWidget(hint)
+        self.preview=QWidget();self.tabs.addTab(self.preview,'Результаты');pv=QVBoxLayout(self.preview)
+        self.summary=QLabel('Сначала выполните сверку');self.summary.setWordWrap(True);pv.addWidget(self.summary)
+        r=QHBoxLayout();pv.addLayout(r);self.mode=QComboBox();self.mode.addItems(['Наш табель','Первичка']);r.addWidget(self.mode);self.cat=QComboBox();r.addWidget(self.cat);self.search=QLineEdit();self.search.setPlaceholderText('Поиск ФИО / ТН');r.addWidget(self.search,1);self.only=QCheckBox('Только расхождения');r.addWidget(self.only)
+        self.result_tabs=QTabWidget();pv.addWidget(self.result_tabs,1);self.view=QTableView();self.result_tabs.addTab(self.view,'Табель');self.extra={}
+        for label,key,headers in [('Не подали','missing',['ТН','ФИО','Причина']),('Нет в ЗУП','unknown',['ТН','ФИО','Причина']),('Другое подразделение','other',['ТН','ФИО','Подразделение']),('Конфликты','conflicts',['ТН','ФИО','День','ЗУП','Техник','Причина']),('Кадровый статус','status',['ТН','ФИО','День','ЗУП','Техник','Причина']),('Ошибки импорта','issues',['Файл','Лист','Строка','Причина'])]:
+            t=QTableWidget(0,len(headers));t.setHorizontalHeaderLabels(headers);t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);t.horizontalHeader().setStretchLastSection(True);self.result_tabs.addTab(t,label);self.extra[key]=t
+        self.detail=QLabel('Выберите ячейку для просмотра двух значений');pv.addWidget(self.detail);self.view.clicked.connect(self.cell_detail)
+        legend=QLabel('Светло-красный — часы   |   Красный — отметки   |   Тёмно-красный — конфликт   |   Жёлтый — нет сведений   |   Серый — вне сверки');legend.setWordWrap(True);pv.addWidget(legend)
+        for w in (self.mode,self.cat):w.currentIndexChanged.connect(self.refresh)
+        self.search.textChanged.connect(self.refresh);self.only.toggled.connect(self.refresh)
+        self.status=QLabel('Готов к работе');outer.addWidget(self.status)
+        self.progress=QProgressBar();self.progress.setRange(0,0);self.progress.setMaximumHeight(5);self.progress.hide();outer.addWidget(self.progress)
+        r=QHBoxLayout();outer.addLayout(r);self.scan=QPushButton('1. Анализ файлов');self.scan.clicked.connect(self.scan_files);r.addWidget(self.scan);self.run=QPushButton('2. Сверить и показать');self.run.clicked.connect(self.run_compare);r.addWidget(self.run);r.addStretch();self.save=QPushButton('3. Сохранить Excel');self.save.clicked.connect(self.save_report);r.addWidget(self.save);self.save.setEnabled(False)
+        for w in (self.year,self.month,self.period,self.dep):w.currentIndexChanged.connect(self.invalidate_report) if isinstance(w,QComboBox) else w.valueChanged.connect(self.invalidate_report)
+        self.table.itemChanged.connect(self.invalidate_report)
+    def invalidate_report(self,*args):
+        self.report=None;self.save.setEnabled(False);self.summary.setText('Параметры изменились — выполните сверку');self.view.setModel(None)
+        for t in self.extra.values():t.setRowCount(0)
+    def reset_scan(self):
+        self.invalidate_report();self.sources=[];self.table.setRowCount(0);self.dep.clear()
+    def edit_passwords(self):
+        v,ok=QInputDialog.getText(self,'Пароли Excel','Возможные пароли через точку с запятой (только на текущий сеанс)',QLineEdit.EchoMode.Password)
+        if ok:self.passwords=[x for x in v.split(';') if x];self.pw.setText(f'Пароли ({len(self.passwords)})');self.reset_scan()
+    def pick_base(self):
+        p,_=QFileDialog.getOpenFileName(self,'Выгрузка ЗУП','','Excel (*.xlsx *.xlsm)')
+        if p:self.base=p;self.base_label.setText(Path(p).name);self.reset_scan()
+    def pick_files(self):
+        ps,_=QFileDialog.getOpenFileNames(self,'Табели подразделения','','Excel (*.xlsx *.xlsm)')
+        if ps:self.files=list(dict.fromkeys(self.files+ps));self.file_label.setText(f'Файлов: {len(self.files)}');self.reset_scan()
+    def clear_files(self):self.files=[];self.file_label.setText('Файлов: 0');self.reset_scan()
+    def error(self,s):QMessageBox.warning(self,'Timekeeper',s)
+    def task(self,fn,callback):
+        if self.worker is not None:return
+        self.tabs.setEnabled(False);self.scan.setEnabled(False);self.run.setEnabled(False);self.save.setEnabled(False);self.progress.show()
+        self.worker=Worker(fn);self.worker.progress.connect(self.status.setText);self.worker.result.connect(callback);self.worker.error.connect(self.error);self.worker.finished.connect(self.finished);self.worker.start()
+    def finished(self):
+        self.worker.deleteLater();self.worker=None;self.tabs.setEnabled(True);self.scan.setEnabled(True);self.run.setEnabled(True);self.save.setEnabled(self.report is not None);self.progress.hide()
+    def scan_files(self):
+        if not self.base or not self.files:return self.error('Выберите ЗУП и первичку')
+        self.reset_scan();base=self.base;files=self.files[:];pw=self.passwords[:]
+        def work(log):
+            sources=[]
+            for role,p in [('ЗУП',base)]+[('Техник',x) for x in files]:
+                log('Анализ '+Path(p).name)
                 try:
-                    for s in w:
-                        d=detect(s); jobs.put(('row',(role,path,s.title,d,'' if d else 'Не распознан')))
-                finally:w.close()
-            except Exception as e: jobs.put(('row',(role,path,'—',None,str(e))))
-        jobs.put(('done','Анализ завершён. Подтвердите листы и даты; нераспознанные книги не участвуют.'))
-    threading.Thread(target=work,daemon=True).start()
-def select(event):
-    if busy:return
-    key=tree.identify_row(event.y)
-    if not key:return
-    role,p,s,m,old=mapping[key]
-    if not m: return messagebox.showwarning('Лист','Структура не распознана; требуется настройка шаблона в будущей версии.')
-    r,t,n,d=m
-    from openpyxl.utils import get_column_letter
-    v=simpledialog.askstring('Подтверждение листа',f'{Path(p).name} / {s}\nСтрока дат: {r}; ТН: {get_column_letter(t+1)}; ФИО: {get_column_letter(n+1)}\nДни: {min(d)}–{max(d)}. Проверьте месяц в оригинале.\nВведите диапазон (например 16-30), 0 — исключить.',parent=root)
-    if v is None:return
-    if v.strip()=='0': mapping[key]=(role,p,s,m,None); tree.set(key,'status','Исключён'); tree.set(key,'period','—'); return
-    try:
-        a,b=map(int,v.split('-')); assert 1<=a<=b<=calendar.monthrange(year.get(),month.get())[1] and all(x in d for x in range(a,b+1))
-    except Exception:return messagebox.showerror('Период','Некорректный диапазон')
-    mapping[key]=(role,p,s,m,(a,b)); tree.set(key,'status','Подтверждён'); tree.set(key,'period',f'{a}–{b}')
-tree.bind('<Double-1>',select)
-def runfn():
-    if busy:return
-    selected=[x for x in mapping.values() if x[-1]]; bs=[x for x in selected if x[0]=='ЗУП']; fs=[x for x in selected if x[0]=='Техник']
-    if len(bs)!=1 or not fs:return messagebox.showwarning('Выбор','Подтвердите один лист ЗУП и хотя бы один лист техника')
-    try:
-        y,m=year.get(),month.get(); last=calendar.monthrange(y,m)[1]
-        if not 2000<=y<=2100: raise ValueError()
-    except Exception:return messagebox.showerror('Период','Проверьте год и месяц')
-    if any(x[-1][1]>last for x in selected):return messagebox.showerror('Период','Повторно подтвердите диапазоны')
-    if any(x[-1][0]<bs[0][-1][0] or x[-1][1]>bs[0][-1][1] for x in fs):return messagebox.showerror('Период','Диапазон ЗУП должен покрывать все выбранные табели')
-    if not messagebox.askyesno('Подтверждение',f'Сверить {len(fs)} листов за {m:02d}.{y}? Неподтверждённые листы исключены. Пустая ячейка внутри периода считается значением.'):return
-    out=filedialog.asksaveasfilename(defaultextension='.xlsx',initialfile='Timekeeper_отчёт.xlsx',filetypes=[('Excel','*.xlsx')])
-    if not out:return
-    def tup(x):return (*x[1:4],*x[4])
-    pwcopy=passwords[:]; setbusy(True)
-    def work():
-        try:
-            n,c,z=compare(tup(bs[0]),[tup(x) for x in fs],y,m,pwcopy,out,lambda s:jobs.put(('log',s)))
-            jobs.put(('done',f'Отчёт: {out}\nРасхождения: {n}; конфликты: {c}; неизвестные номера (дни): {z}'))
-        except Exception as e: jobs.put(('error',str(e)))
-    threading.Thread(target=work,daemon=True).start()
-bar=ttk.Frame(frame); bar.pack(fill='x'); scan=ttk.Button(bar,text='1. Анализ файлов',command=scanfn); scan.pack(side='left'); run=ttk.Button(bar,text='2. Сформировать отчёт',command=runfn); run.pack(side='right')
-def close():
-    if busy: messagebox.showwarning('Обработка','Дождитесь окончания операции'); return
-    root.destroy()
-root.protocol('WM_DELETE_WINDOW',close); poll(); root.mainloop()
+                    w=open_book(p,pw)
+                    try:
+                        for s in w:
+                            m=detect(s);deps=metadata(s,m)[1] if m and role=='ЗУП' else []
+                            sources.append((role,p,s.title,m,deps,'' if m else 'Не распознан'))
+                    finally:w.close()
+                except Exception as e:sources.append((role,p,'—',None,[],str(e)))
+            return sources
+        self.task(work,self.scanned)
+    def scanned(self,src):
+        self.sources=src;self.table.setRowCount(len(src));deps=set()
+        for i,(role,p,s,m,ds,err) in enumerate(src):
+            deps.update(ds);check=QTableWidgetItem();check.setFlags(Qt.ItemFlag.ItemIsEnabled|Qt.ItemFlag.ItemIsUserCheckable);check.setCheckState(Qt.CheckState.Checked if role=='ЗУП' and ds and sum(bool(x[4]) for x in src)==1 else Qt.CheckState.Unchecked)
+            if not m:check.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.table.setItem(i,0,check)
+            for j,v in enumerate([role,Path(p).name,s,err or 'Распознан'],1):self.table.setItem(i,j,QTableWidgetItem(v))
+        self.dep.addItem('Выберите подразделение','')
+        for d in sorted(deps):self.dep.addItem(d,d)
+        self.status.setText('Анализ завершён. Выберите подразделение и отметьте листы первички.')
+    def run_compare(self):
+        dep=self.dep.currentData()
+        if not dep:return self.error('Выберите подразделение')
+        selected=[s for i,s in enumerate(self.sources) if self.table.item(i,0).checkState()==Qt.CheckState.Checked]
+        bs=[s for s in selected if s[0]=='ЗУП'];fs=[s for s in selected if s[0]=='Техник']
+        if len(bs)!=1 or not fs:return self.error('Отметьте один лист ЗУП и один или несколько листов первички')
+        if dep not in bs[0][4]:return self.error('Подразделение отсутствует на выбранном листе ЗУП')
+        y=self.year.value();m=self.month.currentIndex()+1;last=calendar.monthrange(y,m)[1];a,b=[(1,15),(16,last),(1,last)][self.period.currentIndex()]
+        if any(not all(d in s[3][3] for d in range(a,b+1)) for s in selected):return self.error('На одном из выбранных листов отсутствуют дни выбранного периода')
+        if QMessageBox.question(self,'Подтверждение',f'{dep}\n{a:02d}–{b:02d}.{m:02d}.{y}\nЛистов первички: {len(fs)}\nПодтвердите, что выбранные листы относятся к этому месяцу.')!=QMessageBox.StandardButton.Yes:return
+        def spec(s):return (*s[1:4],a,b)
+        pw=self.passwords[:];self.invalidate_report();self.task(lambda log:calculate(spec(bs[0]),[spec(s) for s in fs],y,m,dep,pw,log),self.compared)
+    def compared(self,r):
+        self.report=r;self.cat.blockSignals(True);self.cat.clear();self.cat.addItem('Все категории',None)
+        for c in sorted({c for row in r['rows'] for cs in row['cats'].values() for c in cs}):self.cat.addItem(c,c)
+        self.cat.blockSignals(False)
+        self.summary.setText(f"{r['department']}  |  Сотрудников: {len(r['rows'])}  |  Расхождений: {sum(len(x['cats']) for x in r['rows'])}  |  Не подали: {len(r['missing'])}  |  Конфликты: {len(r['conflicts'])}")
+        for k,t in self.extra.items():
+            t.setRowCount(len(r[k]))
+            for i,row in enumerate(r[k]):
+                for j,v in enumerate(row):t.setItem(i,j,QTableWidgetItem(str(v)))
+            t.resizeColumnsToContents()
+        self.refresh();self.tabs.setCurrentIndex(1);self.status.setText('Предпросмотр готов. Проверьте результаты перед сохранением.')
+    def refresh(self,*args):
+        if not self.report:return
+        q=self.search.text().casefold();cat=self.cat.currentData()
+        rows=[r for r in self.report['rows'] if q in (r['id']+' '+r['name']).casefold() and (not self.only.isChecked() or r['cats']) and (not cat or any(cat in v for v in r['cats'].values()))]
+        self.model=CalendarModel(rows,self.report['days'],'base' if self.mode.currentIndex()==0 else 'fact',cat);self.view.setModel(self.model);self.view.setColumnWidth(0,95);self.view.setColumnWidth(1,240)
+        for i in range(2,self.model.columnCount()):self.view.setColumnWidth(i,42)
+    def cell_detail(self,index):
+        if index.column()<2:return
+        self.detail.setText(self.model.data(index,Qt.ItemDataRole.ToolTipRole).split('\n')[0])
+    def save_report(self):
+        if not self.report:return
+        p,_=QFileDialog.getSaveFileName(self,'Сохранить отчёт','Timekeeper_сверка.xlsx','Excel (*.xlsx)')
+        if p:
+            if not p.lower().endswith('.xlsx'):p+='.xlsx'
+            r=self.report;self.task(lambda log:export(r,p),lambda _:self.status.setText('Сохранено: '+p))
+    def closeEvent(self,e):
+        if self.worker is not None:e.ignore();self.error('Идёт обработка')
+        else:e.accept()
+
+if __name__=='__main__':
+    app=QApplication(sys.argv);app.setStyle('Fusion');app.setStyleSheet('QWidget{font-family:Segoe UI;font-size:11pt;} QMainWindow{background:#f2f5fa;} QLabel#title{font-size:20pt;font-weight:600;color:#23466d;} QPushButton{padding:7px 12px;border:1px solid #b6c5d8;border-radius:6px;background:white;} QPushButton:hover{background:#e4edfa;} QPushButton:disabled{color:#999;} QHeaderView::section{background:#e4ebf5;padding:5px;} QTabBar::tab{padding:8px 14px;} QTableView,QTableWidget{background:white;gridline-color:#e1e6ee;}')
+    w=Window();screen=app.primaryScreen().availableGeometry();w.resize(min(1080,screen.width()-40),min(680,screen.height()-60));w.show();sys.exit(app.exec())
