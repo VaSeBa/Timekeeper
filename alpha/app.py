@@ -1,7 +1,7 @@
 import sys, calendar, datetime, traceback
 from pathlib import Path
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QAbstractTableModel, QModelIndex
-from PyQt6.QtGui import QColor, QBrush
+from PyQt6.QtGui import QColor, QBrush, QPalette
 from PyQt6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,QSpinBox,QFileDialog,QMessageBox,QInputDialog,QLineEdit,QTableWidget,QTableWidgetItem,QTableView,QTabWidget,QHeaderView,QCheckBox,QProgressBar,QAbstractItemView)
 from engine import open_book,detect
 from calendar_engine import metadata,calculate,export,COLORS
@@ -34,7 +34,7 @@ class CalendarModel(QAbstractTableModel):
 
 class Window(QMainWindow):
     def __init__(self):
-        super().__init__();self.setWindowTitle('Timekeeper 2.0 Alpha 0.2');self.resize(1080,680);self.setMinimumSize(700,430)
+        super().__init__();self.setWindowTitle('Timekeeper 2.0 Alpha 0.2.1');self.resize(1080,680);self.setMinimumSize(620,390)
         self.base='';self.files=[];self.passwords=[];self.sources=[];self.report=None;self.worker=None
         body=QWidget();self.setCentralWidget(body);outer=QVBoxLayout(body);outer.setContentsMargins(16,12,16,12)
         title=QLabel('Timekeeper 2.0  /  Сверка табелей');title.setObjectName('title');outer.addWidget(title)
@@ -46,8 +46,8 @@ class Window(QMainWindow):
         r.addStretch();self.pw=QPushButton('Пароли (0)');self.pw.clicked.connect(self.edit_passwords);r.addWidget(self.pw)
         r=line();b=QPushButton('Выбрать ЗУП');b.clicked.connect(self.pick_base);r.addWidget(b);self.base_label=QLabel('Файл не выбран');r.addWidget(self.base_label,1)
         r=line();b=QPushButton('Добавить первичку');b.clicked.connect(self.pick_files);r.addWidget(b);b=QPushButton('Очистить');b.clicked.connect(self.clear_files);r.addWidget(b);self.file_label=QLabel('Файлов: 0');r.addWidget(self.file_label,1)
-        r=line();r.addWidget(QLabel('Подразделение ЗУП'));self.dep=QComboBox();self.dep.setMinimumWidth(180);r.addWidget(self.dep,1)
-        self.table=QTableWidget(0,5);self.table.setHorizontalHeaderLabels(['Включить','Источник','Файл','Лист','Распознавание']);self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents);self.table.horizontalHeader().setStretchLastSection(True);self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);lay.addWidget(self.table,1)
+        r=line();r.addWidget(QLabel('Подразделение ЗУП'));self.dep=QComboBox();self.dep.setMinimumWidth(120);self.dep.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.dep.setMinimumContentsLength(16);r.addWidget(self.dep,1)
+        self.table=QTableWidget(0,5);self.table.setHorizontalHeaderLabels(['Включить','Источник','Файл','Лист','Распознавание']);self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive);self.table.setColumnWidth(0,75);self.table.setColumnWidth(1,80);self.table.setColumnWidth(2,230);self.table.setColumnWidth(3,170);self.table.horizontalHeader().setStretchLastSection(True);self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);lay.addWidget(self.table,1)
         hint=QLabel('Отметьте нужные листы. Период применяется ко всем выбранным листам; проверьте месяц по оригиналу.');hint.setWordWrap(True);lay.addWidget(hint)
         self.preview=QWidget();self.tabs.addTab(self.preview,'Результаты');pv=QVBoxLayout(self.preview)
         self.summary=QLabel('Сначала выполните сверку');self.summary.setWordWrap(True);pv.addWidget(self.summary)
@@ -112,7 +112,7 @@ class Window(QMainWindow):
             for j,v in enumerate([role,Path(p).name,s,err or 'Распознан'],1):self.table.setItem(i,j,QTableWidgetItem(v))
         self.dep.addItem('Выберите подразделение','')
         for d in sorted(deps):self.dep.addItem(d,d)
-        self.status.setText('Анализ завершён. Выберите подразделение и отметьте листы первички.')
+        self.status.setText(f'Найдено подразделений: {len(deps)}. Выберите подразделение и отметьте листы первички.' if deps else 'Подразделения не найдены: проверьте лист ЗУП и столбец подразделения.')
     def run_compare(self):
         dep=self.dep.currentData()
         if not dep:return self.error('Выберите подразделение')
@@ -156,5 +156,29 @@ class Window(QMainWindow):
         else:e.accept()
 
 if __name__=='__main__':
-    app=QApplication(sys.argv);app.setStyle('Fusion');app.setStyleSheet('QWidget{font-family:Segoe UI;font-size:11pt;} QMainWindow{background:#f2f5fa;} QLabel#title{font-size:20pt;font-weight:600;color:#23466d;} QPushButton{padding:7px 12px;border:1px solid #b6c5d8;border-radius:6px;background:white;} QPushButton:hover{background:#e4edfa;} QPushButton:disabled{color:#999;} QHeaderView::section{background:#e4ebf5;padding:5px;} QTabBar::tab{padding:8px 14px;} QTableView,QTableWidget{background:white;gridline-color:#e1e6ee;}')
+    app=QApplication(sys.argv)
+    app.setStyle('Fusion')
+    p=QPalette()
+    for role,color in [('Window','#f2f5fa'),('WindowText','#172b43'),('Base','#ffffff'),('AlternateBase','#edf2f8'),('Text','#172b43'),('Button','#ffffff'),('ButtonText','#172b43'),('Highlight','#245c9e'),('HighlightedText','#ffffff'),('ToolTipBase','#ffffff'),('ToolTipText','#172b43'),('PlaceholderText','#526478'),('Light','#ffffff'),('Mid','#aebed0'),('Dark','#8395aa'),('Shadow','#61748a')]:
+        p.setColor(getattr(QPalette.ColorRole,role),QColor(color))
+    for role in ('WindowText','Text','ButtonText'):
+        p.setColor(QPalette.ColorGroup.Disabled,getattr(QPalette.ColorRole,role),QColor('#738094'))
+    app.setPalette(p)
+    app.setStyleSheet("""
+        QWidget { font-family: Segoe UI; font-size: 10pt; }
+        QMainWindow, QTabWidget::pane { background: #f2f5fa; }
+        QLabel { color: #172b43; }
+        QLabel#title { font-size: 18pt; font-weight: 600; color: #23466d; }
+        QPushButton { color: #172b43; padding: 6px 10px; border: 1px solid #a9bbd1; border-radius: 5px; background: #ffffff; }
+        QPushButton:hover { background: #e4edfa; }
+        QPushButton:disabled { color: #738094; background: #e7edf4; }
+        QLineEdit,QComboBox,QSpinBox { background: #ffffff; color: #172b43; border: 1px solid #a9bbd1; padding: 4px; }
+        QComboBox QAbstractItemView { background: #ffffff; color: #172b43; selection-background-color: #245c9e; selection-color: #ffffff; }
+        QHeaderView::section { background: #e4ebf5; color: #172b43; padding: 5px; border: 1px solid #cbd6e3; }
+        QTabBar::tab { color: #172b43; background: #e2e9f2; padding: 6px 12px; }
+        QTabBar::tab:selected { background: #ffffff; color: #23466d; }
+        QTableView,QTableWidget { background: #ffffff; gridline-color: #d7e0eb; selection-background-color: #245c9e; selection-color: #ffffff; }
+        QToolTip { background: #ffffff; color: #172b43; border: 1px solid #a9bbd1; }
+        QCheckBox { color: #172b43; }
+    """)
     w=Window();screen=app.primaryScreen().availableGeometry();w.resize(min(1080,screen.width()-40),min(680,screen.height()-60));w.show();sys.exit(app.exec())
