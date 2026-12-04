@@ -52,7 +52,7 @@ def calculate(base,inputs,year,month,department,passwords,log=lambda s:None):
     w=open_book(path,passwords)
     try:
         ws=w[sheet]; dc=dep_column(ws,m)
-        if dc is None:raise ValueError('Не найден столбец подразделения ЗУП')
+        if dc is None and department:raise ValueError('Не найден столбец подразделения ЗУП')
         for tid,fio,dep,marks in records(ws,m,days,dc,issues,Path(path).name):refs[tid].append((fio,dep,marks))
     finally:w.close()
     registry.append([Path(path).name,sheet,a,b])
@@ -65,7 +65,7 @@ def calculate(base,inputs,year,month,department,passwords,log=lambda s:None):
         registry.append([Path(path).name,sheet,a,b])
     rows=[]; missing=[]; unknown=[]; other=[]; conflicts=[]; status=[]
     for tid,rr in refs.items():
-        own=[x for x in rr if x[1]==department]
+        own=[x for x in rr if not department or x[1]==department]
         if not own:continue
         fr=facts.get(tid,[])
         fio=own[0][0]; row={'id':tid,'name':fio,'base':{},'fact':{},'colors':{},'cats':{},'notes':{}}
@@ -73,7 +73,7 @@ def calculate(base,inputs,year,month,department,passwords,log=lambda s:None):
         for d in days:
             allv=[x[2][d] for x in rr if d in x[2]]
             local=[x[2][d] for x in own if d in x[2]]
-            outside=[x[2][d] for x in rr if x[1]!=department and d in x[2] and x[2][d][0]]
+            outside=[x[2][d] for x in rr if department and x[1]!=department and d in x[2] and x[2][d][0]]
             old,clash=merge(allv); ownval,ownclash=merge(local)
             row['base'][d]=old
             fv=[x[2][d] for x in fr if d in x[2]]
@@ -95,13 +95,13 @@ def calculate(base,inputs,year,month,department,passwords,log=lambda s:None):
             if old!=new:
                 row['colors'][d]=paint(old,new);row['cats'][d]=classify(old,new)
                 row['notes'][d]='ЗУП: '+(old or 'пусто')+'; техник: '+(new or 'пусто')+'\n'+'; '.join(s for v,s in fv)
-        if expected and not fr:missing.append([tid,fio,'Нет сотрудника в выбранной первичке'])
+        if not fr:missing.append([tid,fio,'Нет сотрудника в выбранной первичке' if expected else 'Нет в первичке; в ЗУП дни периода пустые'])
         rows.append(row)
     for tid,fr in facts.items():
         if tid not in refs:unknown.append([tid,fr[0][0],'Не найден в ЗУП'])
-        elif not any(x[1]==department for x in refs[tid]):other.append([tid,fr[0][0],'; '.join(sorted({x[1] for x in refs[tid]}))])
+        elif department and not any(x[1]==department for x in refs[tid]):other.append([tid,fr[0][0],'; '.join(sorted({x[1] for x in refs[tid]}))])
     rows.sort(key=lambda x:(x['name'],x['id']))
-    return dict(rows=rows,days=days,period=period,department=department,year=year,month=month,missing=missing,unknown=unknown,other=other,conflicts=conflicts,status=status,issues=issues,registry=registry,inputs=[base[0]]+[x[0] for x in inputs])
+    return dict(rows=rows,days=days,period=period,department=department or 'Все строки предоставленного ЗУП',year=year,month=month,missing=missing,unknown=unknown,other=other,conflicts=conflicts,status=status,issues=issues,registry=registry,inputs=[base[0]]+[x[0] for x in inputs])
 
 def export(result,output):
     w=Workbook();w.remove(w.active);days=result['days']
@@ -134,7 +134,7 @@ def export(result,output):
         matrix(title,category=cat)
     add('Не подали',['ТН','ФИО','Причина'],result['missing'])
     add('Нет в ЗУП',['ТН','ФИО','Причина'],result['unknown'])
-    add('Другое подразделение',['ТН','ФИО','Подразделение'],result['other'])
+    if result['other']:add('Другое подразделение',['ТН','ФИО','Подразделение'],result['other'])
     for title,k in [('Конфликты','conflicts'),('Кадровый статус','status')]:add(title,['ТН','ФИО','День','ЗУП','Техник','Причина'],result[k])
     add('Ошибки импорта',['Файл','Лист','Строка','Причина'],result['issues'])
     add('Реестр',['Файл','Лист','С','По'],result['registry'])
