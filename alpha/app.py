@@ -1,4 +1,6 @@
-import sys, calendar, datetime, traceback
+import sys, calendar, datetime, traceback, json
+import keyring
+from keyring.backends.Windows import WinVaultKeyring
 from pathlib import Path
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QAbstractTableModel, QModelIndex
 from PyQt6.QtGui import QColor, QBrush, QPalette
@@ -34,8 +36,12 @@ class CalendarModel(QAbstractTableModel):
 
 class Window(QMainWindow):
     def __init__(self):
-        super().__init__();self.setWindowTitle('Timekeeper 2.0 Alpha 0.2.1');self.resize(1080,680);self.setMinimumSize(620,390)
+        super().__init__();self.setWindowTitle('Timekeeper 2.0 Alpha 0.3');self.resize(1080,680);self.setMinimumSize(620,390)
         self.base='';self.files=[];self.passwords=[];self.sources=[];self.report=None;self.worker=None
+        self.vault=WinVaultKeyring()
+        self.vault_error=''
+        try:self.passwords=json.loads(self.vault.get_password('Timekeeper','ExcelPasswords') or '[]')
+        except Exception as e:self.vault_error=str(e)
         body=QWidget();self.setCentralWidget(body);outer=QVBoxLayout(body);outer.setContentsMargins(16,12,16,12)
         title=QLabel('Timekeeper 2.0  /  Сверка табелей');title.setObjectName('title');outer.addWidget(title)
         self.tabs=QTabWidget();outer.addWidget(self.tabs,1)
@@ -43,10 +49,10 @@ class Window(QMainWindow):
         def line():r=QHBoxLayout();lay.addLayout(r);return r
         r=line();self.year=QSpinBox();self.year.setRange(2000,2100);self.year.setValue(datetime.date.today().year);self.month=QComboBox();self.month.addItems(['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь']);self.month.setCurrentIndex(datetime.date.today().month-1);self.period=QComboBox();self.period.addItems(['01–15','16–конец месяца','Весь месяц']);self.period.setCurrentIndex(1)
         for label,w in [('Год',self.year),('Месяц',self.month),('Период',self.period)]:r.addWidget(QLabel(label));r.addWidget(w)
-        r.addStretch();self.pw=QPushButton('Пароли (0)');self.pw.clicked.connect(self.edit_passwords);r.addWidget(self.pw)
+        r.addStretch();self.pw=QPushButton(f'Пароли ({len(self.passwords)})');self.pw.clicked.connect(self.edit_passwords);r.addWidget(self.pw)
         r=line();b=QPushButton('Выбрать ЗУП');b.clicked.connect(self.pick_base);r.addWidget(b);self.base_label=QLabel('Файл не выбран');r.addWidget(self.base_label,1)
         r=line();b=QPushButton('Добавить первичку');b.clicked.connect(self.pick_files);r.addWidget(b);b=QPushButton('Очистить');b.clicked.connect(self.clear_files);r.addWidget(b);self.file_label=QLabel('Файлов: 0');r.addWidget(self.file_label,1)
-        r=line();r.addWidget(QLabel('Подразделение ЗУП'));self.dep=QComboBox();self.dep.setMinimumWidth(120);self.dep.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.dep.setMinimumContentsLength(16);r.addWidget(self.dep,1)
+        r=line();r.addWidget(QLabel('Сравниваются все сотрудники выбранных файлов'));self.dep=QComboBox();self.dep.hide()
         self.table=QTableWidget(0,5);self.table.setHorizontalHeaderLabels(['Включить','Источник','Файл','Лист','Распознавание']);self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive);self.table.setColumnWidth(0,75);self.table.setColumnWidth(1,80);self.table.setColumnWidth(2,230);self.table.setColumnWidth(3,170);self.table.horizontalHeader().setStretchLastSection(True);self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);lay.addWidget(self.table,1)
         hint=QLabel('Отметьте нужные листы. Период применяется ко всем выбранным листам; проверьте месяц по оригиналу.');hint.setWordWrap(True);lay.addWidget(hint)
         self.preview=QWidget();self.tabs.addTab(self.preview,'Результаты');pv=QVBoxLayout(self.preview)
@@ -70,13 +76,19 @@ class Window(QMainWindow):
     def reset_scan(self):
         self.invalidate_report();self.sources=[];self.table.setRowCount(0);self.dep.clear()
     def edit_passwords(self):
-        v,ok=QInputDialog.getText(self,'Пароли Excel','Возможные пароли через точку с запятой (только на текущий сеанс)',QLineEdit.EchoMode.Password)
-        if ok:self.passwords=[x for x in v.split(';') if x];self.pw.setText(f'Пароли ({len(self.passwords)})');self.reset_scan()
+        v,ok=QInputDialog.getText(self,'Пароли Excel','Пароли через точку с запятой. Хранение в Windows Credential Manager. Пустое поле — удалить.',QLineEdit.EchoMode.Password,';'.join(self.passwords))
+        if ok:
+            self.passwords=[x for x in v.split(';') if x]
+            try:
+                if self.passwords:self.vault.set_password('Timekeeper','ExcelPasswords',json.dumps(self.passwords,ensure_ascii=False))
+                elif self.vault.get_password('Timekeeper','ExcelPasswords') is not None:self.vault.delete_password('Timekeeper','ExcelPasswords')
+            except Exception:self.error('Хранилище Windows недоступно. Пароли действуют только в этом сеансе.')
+            self.pw.setText(f'Пароли ({len(self.passwords)})');self.reset_scan()
     def pick_base(self):
-        p,_=QFileDialog.getOpenFileName(self,'Выгрузка ЗУП','','Excel (*.xlsx *.xlsm)')
+        p,_=QFileDialog.getOpenFileName(self,'Выгрузка ЗУП','','Excel (*.xls *.xlsx *.xlsm)')
         if p:self.base=p;self.base_label.setText(Path(p).name);self.reset_scan()
     def pick_files(self):
-        ps,_=QFileDialog.getOpenFileNames(self,'Табели подразделения','','Excel (*.xlsx *.xlsm)')
+        ps,_=QFileDialog.getOpenFileNames(self,'Табели подразделения','','Excel (*.xls *.xlsx *.xlsm)')
         if ps:self.files=list(dict.fromkeys(self.files+ps));self.file_label.setText(f'Файлов: {len(self.files)}');self.reset_scan()
     def clear_files(self):self.files=[];self.file_label.setText('Файлов: 0');self.reset_scan()
     def error(self,s):QMessageBox.warning(self,'Timekeeper',s)
@@ -90,14 +102,18 @@ class Window(QMainWindow):
         if not self.base or not self.files:return self.error('Выберите ЗУП и первичку')
         self.reset_scan();base=self.base;files=self.files[:];pw=self.passwords[:]
         def work(log):
-            sources=[]
+            sources=[];known_ids=set()
             for role,p in [('ЗУП',base)]+[('Техник',x) for x in files]:
                 log('Анализ '+Path(p).name)
                 try:
                     w=open_book(p,pw)
                     try:
                         for s in w:
-                            m=detect(s);deps=metadata(s,m)[1] if m and role=='ЗУП' else []
+                            m=detect(s,known_ids);deps=[]
+                            if m and role=='ЗУП':
+                                from engine import ident
+                                rr,tt,nn,dd=m
+                                known_ids.update(ident(row[tt]) for row in s.iter_rows(min_row=rr+1,max_col=tt+1,values_only=True) if row[tt] is not None)
                             sources.append((role,p,s.title,m,deps,'' if m else 'Не распознан'))
                     finally:w.close()
                 except Exception as e:sources.append((role,p,'—',None,[],str(e)))
@@ -106,23 +122,21 @@ class Window(QMainWindow):
     def scanned(self,src):
         self.sources=src;self.table.setRowCount(len(src));deps=set()
         for i,(role,p,s,m,ds,err) in enumerate(src):
-            deps.update(ds);check=QTableWidgetItem();check.setFlags(Qt.ItemFlag.ItemIsEnabled|Qt.ItemFlag.ItemIsUserCheckable);check.setCheckState(Qt.CheckState.Checked if role=='ЗУП' and ds and sum(bool(x[4]) for x in src)==1 else Qt.CheckState.Unchecked)
+            deps.update(ds);check=QTableWidgetItem();check.setFlags(Qt.ItemFlag.ItemIsEnabled|Qt.ItemFlag.ItemIsUserCheckable);check.setCheckState(Qt.CheckState.Checked if role=='ЗУП' and m and sum(bool(x[3]) and x[0]=='ЗУП' for x in src)==1 else Qt.CheckState.Unchecked)
             if not m:check.setFlags(Qt.ItemFlag.NoItemFlags)
             self.table.setItem(i,0,check)
             for j,v in enumerate([role,Path(p).name,s,err or 'Распознан'],1):self.table.setItem(i,j,QTableWidgetItem(v))
         self.dep.addItem('Выберите подразделение','')
         for d in sorted(deps):self.dep.addItem(d,d)
-        self.status.setText(f'Найдено подразделений: {len(deps)}. Выберите подразделение и отметьте листы первички.' if deps else 'Подразделения не найдены: проверьте лист ЗУП и столбец подразделения.')
+        self.status.setText('Анализ завершён. Отметьте листы первички. Сверяются все сотрудники выбранных файлов.')
     def run_compare(self):
-        dep=self.dep.currentData()
-        if not dep:return self.error('Выберите подразделение')
+        dep=None
         selected=[s for i,s in enumerate(self.sources) if self.table.item(i,0).checkState()==Qt.CheckState.Checked]
         bs=[s for s in selected if s[0]=='ЗУП'];fs=[s for s in selected if s[0]=='Техник']
         if len(bs)!=1 or not fs:return self.error('Отметьте один лист ЗУП и один или несколько листов первички')
-        if dep not in bs[0][4]:return self.error('Подразделение отсутствует на выбранном листе ЗУП')
         y=self.year.value();m=self.month.currentIndex()+1;last=calendar.monthrange(y,m)[1];a,b=[(1,15),(16,last),(1,last)][self.period.currentIndex()]
         if any(not all(d in s[3][3] for d in range(a,b+1)) for s in selected):return self.error('На одном из выбранных листов отсутствуют дни выбранного периода')
-        if QMessageBox.question(self,'Подтверждение',f'{dep}\n{a:02d}–{b:02d}.{m:02d}.{y}\nЛистов первички: {len(fs)}\nПодтвердите, что выбранные листы относятся к этому месяцу.')!=QMessageBox.StandardButton.Yes:return
+        if QMessageBox.question(self,'Подтверждение',f'Все сотрудники выбранных файлов\n{a:02d}–{b:02d}.{m:02d}.{y}\nЛистов первички: {len(fs)}\nПодтвердите месяц и состав файлов. Если ЗУП по всей организации, отсутствующие в первичке сотрудники попадут в замечания.')!=QMessageBox.StandardButton.Yes:return
         def spec(s):return (*s[1:4],a,b)
         pw=self.passwords[:];self.invalidate_report();self.task(lambda log:calculate(spec(bs[0]),[spec(s) for s in fs],y,m,dep,pw,log),self.compared)
     def compared(self,r):
