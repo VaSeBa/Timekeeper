@@ -17,7 +17,27 @@ def norm(v):
 def open_book(path,passwords):
     with open(path,'rb') as f:
         if f.read(8).startswith(b'PK'): return load_workbook(path,read_only=True,data_only=True)
-    if Path(path).suffix.lower() not in ('.xlsx','.xlsm'): raise ValueError('Поддерживаются XLSX и XLSM')
+    if Path(path).suffix.lower()=='.xls':
+        import xlrd
+        book=xlrd.open_workbook(str(path),on_demand=True)
+        try:
+            w=Workbook();w.remove(w.active)
+            for sheet in book.sheets():
+                ws=w.create_sheet(sheet.name)
+                for rn in range(sheet.nrows):
+                    row=[]
+                    for c in sheet.row(rn):
+                        v=c.value
+                        if c.ctype in (xlrd.XL_CELL_EMPTY,xlrd.XL_CELL_BLANK):v=None
+                        elif c.ctype==xlrd.XL_CELL_DATE:
+                            try:v=xlrd.xldate_as_datetime(v,book.datemode)
+                            except ValueError:pass
+                        elif c.ctype==xlrd.XL_CELL_ERROR:v=xlrd.error_text_from_code.get(v,'#ERROR')
+                        row.append(v)
+                    ws.append(row)
+            return w
+        finally:book.release_resources()
+    if Path(path).suffix.lower() not in ('.xlsx','.xlsm'): raise ValueError('Поддерживаются XLS, XLSX и XLSM')
     import msoffcrypto
     from msoffcrypto.exceptions import InvalidKeyError
     for p in passwords:
@@ -29,7 +49,7 @@ def open_book(path,passwords):
         except InvalidKeyError: continue
     raise ValueError('Не подошёл ни один пароль или формат не поддержан')
 
-def detect(ws):
+def detect(ws,known_ids=None):
     rows=list(ws.iter_rows(min_row=1,max_row=min(ws.max_row or 40,40),max_col=min(ws.max_column or 256,256),values_only=True))
     candidates=[]
     for i,row in enumerate(rows):
@@ -52,8 +72,38 @@ def detect(ws):
                 if s.startswith('фио') or s in ('фамилияимяотчество','фамилия','сотрудник'): names.append(j)
         if len(set(ids))==1 and len(set(names))==1:
             candidates.append((len(ds),i+1,ids[0],names[0],days))
-    if not candidates: return None
-    _,r,t,n,d=max(candidates,key=lambda x:(x[0],-x[1])); return r,t,n,d
+    if candidates:
+        _,r,t,n,d=max(candidates,key=lambda x:(x[0],-x[1])); return r,t,n,d
+    # Headerless tables: find the longest consecutive calendar block.
+    # Use exact full personnel IDs from ZUP, never infer numeric aliases.
+    blocks=[]
+    for i,row in enumerate(rows):
+        for j,v in enumerate(row):
+            if text(v) not in ('1','1.0','16','16.0'):continue
+            first=int(float(text(v))); dd={}
+            for k in range(j,len(row)):
+                val=text(row[k])
+                if not re.fullmatch(r'\d{1,2}(?:\.0)?',val) or int(float(val))!=first+k-j or first+k-j>31:break
+                dd[first+k-j]=k
+            if len(dd)>=15:blocks.append((len(dd),i+1,j,dd))
+    for _,r,j,dd in sorted(blocks,key=lambda x:(-x[0],x[1])):
+        sample=list(ws.iter_rows(min_row=r+1,max_row=min(ws.max_row or r+250,r+250),max_col=j,values_only=True))
+        if not sample:continue
+        ids=[];names=[]
+        for col in range(j):
+            vals=[ident(row[col]) for row in sample if text(row[col])]
+            exact=sum(v in (known_ids or set()) for v in vals)
+            full=sum(bool(re.fullmatch(r'[0-9A-ZА-ЯЁ]{2,12}[-–][0-9]{3,12}',v)) for v in vals)
+            fio=sum(bool(re.fullmatch(r'[А-ЯЁа-яё-]+(?:\s+[А-ЯЁа-яё-]+){2,3}',text(row[col]))) for row in sample if text(row[col]))
+            if exact>=3 or full>=5:ids.append((exact,full,col))
+            if fio>=5:names.append((fio,col))
+        if not ids or not names:continue
+        ids.sort(reverse=True);names.sort(reverse=True)
+        if len(ids)>1 and ids[0][:2]==ids[1][:2]:continue
+        if len(names)>1 and names[0][0]==names[1][0]:continue
+        t=ids[0][2];n=names[0][1]
+        if t!=n:return r,t,n,dd
+    return None
 
 def read_rows(ws,mapping,start,end,year,month,issues,source):
     r,t,n,days=mapping; maxcol=max(t,n,*days.values())+1
